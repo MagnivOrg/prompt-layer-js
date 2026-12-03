@@ -4,6 +4,13 @@ import nunjucks from "nunjucks";
 
 const NON_RENDERABLE_TTL_MS = 60_000;
 const MAX_ENTRIES = 1000;
+/**
+ * After a refetch of an expired entry fails, how long the entry answers
+ * without another refetch. While the API hangs, this keeps each read from
+ * waiting for its own timeout; after recovery, a new version can arrive up to
+ * this much later.
+ */
+export const FAILED_REFRESH_RETRY_MS = 30_000;
 const MAX_COMPILED_TEMPLATES = 512;
 
 // ── types ────────────────────────────────────────────────────────────
@@ -107,6 +114,15 @@ export class PromptTemplateCache {
       this.evictOldestNonRenderable();
     }
     this.nonRenderable.set(k, performance.now());
+  }
+
+  /**
+   * Keep serving an expired entry, without a refetch, for `ms` more. Used
+   * after a refetch fails, so that reads do not each wait for a failing API.
+   */
+  holdExpired(key: CacheKeyTuple, ms: number = FAILED_REFRESH_RETRY_MS): void {
+    const entry = this.entries.get(PromptTemplateCache.serialize(key));
+    if (entry) entry.timestamp = performance.now() - this.ttlMs + ms;
   }
 
   /** Remove one entry, for example after the API reports it missing. */

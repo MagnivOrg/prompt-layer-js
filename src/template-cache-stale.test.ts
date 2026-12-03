@@ -1,5 +1,6 @@
 import { PromptLayer } from "@/index";
 import { jsonResponse } from "@/test-helpers";
+import { FAILED_REFRESH_RETRY_MS } from "@/utils/template-cache";
 import { PromptLayerRetryableHttpError } from "@/utils/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -59,6 +60,28 @@ describe("an expired cached template", () => {
 
     expect(content(await get("Bo"))).toBe("Hi Bo");
     expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it("answers without a refetch for a short time after a refetch fails", async () => {
+    const { api, get } = clientAnswering(
+      jsonResponse(TEMPLATE, 200),
+      jsonResponse({ message: "down" }, 503),
+      jsonResponse({ ...TEMPLATE, llm_kwargs: { messages: [{ role: "system", content: "Hey {{ name }}" }] } }, 200)
+    );
+
+    await get("Ann");
+    now += 61_000;
+    await get("Bo");
+    now += FAILED_REFRESH_RETRY_MS - 1;
+
+    // Within the hold: the expired copy answers, with no request.
+    expect(content(await get("Cy"))).toBe("Hi Cy");
+    expect(api).toHaveBeenCalledTimes(2);
+
+    // After the hold: the next read refetches and gets the new version.
+    now += 1;
+    expect(content(await get("Di"))).toBe("Hey Di");
+    expect(api).toHaveBeenCalledTimes(3);
   });
 
   it("is dropped when the API reports the template missing, so a later 5xx does not serve it", async () => {

@@ -135,6 +135,9 @@ export class TemplateManager {
         // later transient failure cannot serve it again.
         cache.delete(cacheKey);
       } else if (isTransientError(error) && stale !== null) {
+        // Serve the expired copy without a refetch for a short time, so that
+        // while the API hangs each read does not wait for its own timeout.
+        cache.holdExpired(cacheKey);
         return renderResponse(stale, inputVariables) as unknown as GetPromptTemplateResponse;
       }
       if (!this.throwOnError) return null;
