@@ -208,6 +208,7 @@ When enabled, the SDK caches fetched prompt templates in memory for faster repea
 - The cache applies to prompt templates fetched through `client.templates.get(...)`.
 - Cached entries are stored in memory and keyed by prompt name, version, label, provider, and model.
 - Requests that include `metadata_filters` or `model_parameter_overrides` bypass the cache.
-- Templates that require server-side rendering behavior, such as placeholder messages or tool-variable expansion, are not cached for local rendering.
+- Templates that require server-side rendering behavior, such as placeholder messages or tool-variable expansion, are not cached for local rendering. Neither are responses without `llm_kwargs` or templates that mix template formats.
+- Local Jinja2 rendering matches the API: values render as Python's `str()` (`True`, `None`, `['a', 'b']`), and one trailing newline is dropped.
 - If a cached template is stale and PromptLayer returns a transient error, the SDK can serve the stale cached version as a fallback.
 - You can clear cached entries with `client.invalidate(...)` or `client.templates.invalidate(...)`.

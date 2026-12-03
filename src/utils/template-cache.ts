@@ -187,6 +187,17 @@ export function isLocallyRenderable(
     if (tool["type"] === "variable") return false;
   }
 
+  // With skip_input_variable_rendering, the API can omit llm_kwargs for a
+  // template that has them on a normal fetch. A cached copy would then
+  // render without them, so fetch such a template from the API instead.
+  if (response["llm_kwargs"] === null || response["llm_kwargs"] === undefined) {
+    return false;
+  }
+
+  // llm_kwargs has no per-message format, so _renderLlmKwargs renders every
+  // field with one format. That is only correct when all messages share it.
+  if (new Set(_getMessageFormats(pt)).size > 1) return false;
+
   return true;
 }
 
@@ -215,6 +226,94 @@ export function makeCacheParams(
 
 // ── Nunjucks (Jinja2) setup ──────────────────────────────────────────
 
+// ── Python str() parity ──────────────────────────────────────────────
+
+/** Name of the template global that formats `{{ ... }}` output. */
+const PY_STR_GLOBAL = "__promptlayer_py_str";
+
+function _isPlainObject(value: object): boolean {
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Characters that Python's str.isprintable() rejects, so that repr() escapes
+ * them: Unicode "Other" (C) and "Separator" (Z), except the ASCII space.
+ */
+const PY_NON_PRINTABLE = /(?! )[\p{C}\p{Z}]/u;
+
+/** Python's repr() of a value, as it appears inside a list or dict. */
+function _pyRepr(value: unknown): string {
+  if (typeof value !== "string") return _pyStr(value, true);
+  // Python prefers single quotes, and uses double quotes when the string
+  // holds a single quote and no double quote.
+  const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
+  let out = "";
+  for (const ch of value) {
+    const code = ch.codePointAt(0)!;
+    if (ch === "\\") out += "\\\\";
+    else if (ch === quote) out += "\\" + quote;
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (PY_NON_PRINTABLE.test(ch)) {
+      const [prefix, width] =
+        code < 0x100 ? ["x", 2] : code < 0x10000 ? ["u", 4] : ["U", 8];
+      out += "\\" + prefix + code.toString(16).padStart(width, "0");
+    } else out += ch;
+  }
+  return quote + out + quote;
+}
+
+/**
+ * Python's str() of a JSON value, which is what the API's Jinja2 renderer
+ * writes for `{{ value }}`: True, False, None, ['a', 'b'], {'k': 'v'}.
+ * An undefined variable renders as an empty string, as with
+ * `ChainableUndefined`.
+ */
+function _pyStr(value: unknown, nested = false): string {
+  if (value === undefined) return nested ? "None" : "";
+  if (value === null) return "None";
+  if (value === true) return "True";
+  if (value === false) return "False";
+  if (typeof value !== "object") return String(value);
+  if (Array.isArray(value)) {
+    return "[" + value.map((item) => _pyRepr(item)).join(", ") + "]";
+  }
+  if (!_isPlainObject(value)) return String(value);
+  return (
+    "{" +
+    Object.entries(value)
+      .map(([key, item]) => _pyRepr(key) + ": " + _pyRepr(item))
+      .join(", ") +
+    "}"
+  );
+}
+
+/**
+ * Prepare Jinja2 source for Nunjucks so that its output matches the API:
+ * - Drop one trailing newline, as Jinja2 does by default
+ *   (`keep_trailing_newline=False`).
+ * - Wrap each `{{ expression }}` in the Python str() global. Raw blocks and
+ *   comments stay as they are.
+ */
+function _prepareJinja2(template: string): string {
+  const parts = template
+    .replace(/(\r\n|\r|\n)$/, "")
+    .split(/(\{%-?\s*raw\s*-?%\}[\s\S]*?\{%-?\s*endraw\s*-?%\}|\{#[\s\S]*?#\})/);
+  return parts
+    .map((part, index) =>
+      index % 2
+        ? part
+        : part.replace(
+            /\{\{(-?)([\s\S]*?)(-?)\}\}/g,
+            (_, open: string, expr: string, close: string) =>
+              `{{${open} ${PY_STR_GLOBAL}((${expr})) ${close}}}`
+          )
+    )
+    .join("");
+}
+
 /**
  * Shared Nunjucks environment — no file loader, no HTML auto-escaping.
  * Mirrors Python's `SandboxedEnvironment(undefined=ChainableUndefined)`:
@@ -222,7 +321,7 @@ export function makeCacheParams(
  */
 const _nunjucksEnv = new nunjucks.Environment(null as any, {
   autoescape: false,
-});
+}).addGlobal(PY_STR_GLOBAL, (value: unknown) => _pyStr(value));
 
 /** Compiled-template cache (mirrors Python's @lru_cache(maxsize=512)). */
 const _compiledTemplates = new Map<string, nunjucks.Template>();
@@ -245,7 +344,7 @@ function _jinja2Render(
   template: string,
   variables: Record<string, unknown>
 ): string {
-  return _getCompiledTemplate(template).render(variables);
+  return _getCompiledTemplate(_prepareJinja2(template)).render(variables);
 }
 
 /**
@@ -495,7 +594,9 @@ export function renderResponse(
     | Record<string, unknown>
     | undefined;
   if (pt) {
-    _renderPromptTemplate(pt, variables);
+    // The API returns prompt_template unrendered when it renders
+    // llm_kwargs, so only a response without llm_kwargs renders it here.
+    if (!hasLlmKwargs) _renderPromptTemplate(pt, variables);
     const messageFormats = _getMessageFormats(pt);
     if (response["llm_kwargs"]) {
       _renderLlmKwargs(
