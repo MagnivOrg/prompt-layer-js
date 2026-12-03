@@ -539,7 +539,9 @@ const getPromptTemplate = async (
       const errorMessage =
         data.message || data.error || "Failed to fetch prompt template";
       if (throwOnError) {
-        throw new Error(errorMessage);
+        // The status lets the template cache tell a missing template (404)
+        // from other failures.
+        throw Object.assign(new Error(errorMessage), { status: response.status });
       } else {
         console.warn(
           `WARNING: While fetching a prompt template PromptLayer had the following error: ${errorMessage}`

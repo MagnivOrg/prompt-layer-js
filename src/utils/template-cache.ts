@@ -109,6 +109,11 @@ export class PromptTemplateCache {
     this.nonRenderable.set(k, performance.now());
   }
 
+  /** Remove one entry, for example after the API reports it missing. */
+  delete(key: CacheKeyTuple): void {
+    this.entries.delete(PromptTemplateCache.serialize(key));
+  }
+
   clear(): void {
     this.entries.clear();
     this.nonRenderable.clear();

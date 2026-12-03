@@ -130,11 +130,12 @@ export class TemplateManager {
         this._requestOptions
       );
     } catch (error) {
-      if (isTransientError(error)) {
-        if (stale !== null) {
-          return renderResponse(stale, inputVariables) as unknown as GetPromptTemplateResponse;
-        }
-        if (!this.throwOnError) return null;
+      if ((error as { status?: unknown } | null)?.status === 404) {
+        // The template or label no longer exists. Drop the copy, so that a
+        // later transient failure cannot serve it again.
+        cache.delete(cacheKey);
+      } else if (isTransientError(error) && stale !== null) {
+        return renderResponse(stale, inputVariables) as unknown as GetPromptTemplateResponse;
       }
       if (!this.throwOnError) return null;
       throw error;
