@@ -28,7 +28,8 @@ describe("run() error tracking", () => {
         error_type: "UNKNOWN_ERROR",
         error_message: "model overloaded",
       }),
-      true
+      true,
+      {}
     );
   });
 
@@ -53,7 +54,8 @@ describe("run() error tracking", () => {
         error_type: "PROVIDER_RATE_LIMIT",
         error_message: expect.stringContaining("Too Many Requests"),
       }),
-      true
+      true,
+      {}
     );
   });
 
@@ -68,7 +70,8 @@ describe("run() error tracking", () => {
       expect.objectContaining({
         request_response: successResponse,
       }),
-      true
+      true,
+      {}
     );
 
     const callArgs = (trackRequest as Mock).mock.calls[0][1];

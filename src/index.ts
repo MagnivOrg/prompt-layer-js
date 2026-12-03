@@ -82,6 +82,7 @@ import {
   openaiRequest,
   openrouterRequest,
   readEnv,
+  type RequestOptions,
   runWorkflowRequest,
   SDK_VERSION,
   trackRequest,
@@ -138,6 +139,25 @@ export interface ClientOptions {
    * @see https://docs.promptlayer.com/sdks/javascript#sdk-cache
    */
   cacheTtlSeconds?: number;
+  /**
+   * The fetch used for calls to the PromptLayer API (templates, track,
+   * group, logRequest, and the template fetch and logging in run()).
+   * Default: the global fetch.
+   */
+  fetch?: typeof fetch;
+  /** Deadline in milliseconds for each attempt of a PromptLayer API call. Default: none. */
+  timeoutMs?: number;
+  /**
+   * Retries of a PromptLayer API call after a 5xx or 429 response.
+   * Default: 3. Set 0 to turn retries off.
+   */
+  maxRetries?: number;
+  /**
+   * Options for the OpenAI, Azure OpenAI and Anthropic clients that run()
+   * builds, such as `timeout`, `maxRetries` or `fetch`. They are merged over
+   * the SDK's own settings. Default: the provider SDK's defaults.
+   */
+  providerOptions?: Record<string, unknown>;
 }
 
 const isWorkflowResultsDict = (obj: any): boolean => {
@@ -215,6 +235,8 @@ export class PromptLayer {
   track: TrackManager;
   enableTracing: boolean;
   throwOnError: boolean;
+  private requestOptions: RequestOptions;
+  private providerOptions: Record<string, unknown>;
   tracerProvider: NodeTracerProvider | null;
   /**
    * Wrap a function in a PromptLayer span when tracing is enabled.
@@ -233,6 +255,10 @@ export class PromptLayer {
     enableTracing = false,
     throwOnError = true,
     cacheTtlSeconds = 0,
+    fetch,
+    timeoutMs,
+    maxRetries,
+    providerOptions = {},
   }: ClientOptions = {}) {
     if (apiKey === undefined) {
       throw new Error(
@@ -244,13 +270,16 @@ export class PromptLayer {
     this.baseURL = baseURL || "https://api.promptlayer.com";
     this.enableTracing = enableTracing;
     this.throwOnError = throwOnError;
+    this.requestOptions = { fetch, timeoutMs, maxRetries };
+    this.providerOptions = providerOptions;
     this.tracerProvider = null;
     const cache = cacheTtlSeconds > 0 ? new PromptTemplateCache(cacheTtlSeconds) : null;
     this.templates = new TemplateManager(
       apiKey,
       this.baseURL,
       this.throwOnError,
-      cache
+      cache,
+      this.requestOptions
     );
     this.skills = new SkillManager(apiKey, this.baseURL, this.throwOnError);
     this.tables = new TableManager(
@@ -258,8 +287,18 @@ export class PromptLayer {
       this.baseURL,
       this.throwOnError
     );
-    this.group = new GroupManager(apiKey, this.baseURL, this.throwOnError);
-    this.track = new TrackManager(apiKey, this.baseURL, this.throwOnError);
+    this.group = new GroupManager(
+      apiKey,
+      this.baseURL,
+      this.throwOnError,
+      this.requestOptions
+    );
+    this.track = new TrackManager(
+      apiKey,
+      this.baseURL,
+      this.throwOnError,
+      this.requestOptions
+    );
     this.wrapWithSpan = wrapWithSpan;
     this.traceTool = traceTool;
 
@@ -521,14 +560,15 @@ export class PromptLayer {
               span_id: span.spanContext().spanId,
               ...body,
             },
-            this.throwOnError
+            this.throwOnError,
+            this.requestOptions
           );
         };
 
         let response: any;
         try {
           const invokeProvider = () =>
-            request_function(promptBlueprint, kwargs);
+            request_function(promptBlueprint, kwargs, this.providerOptions);
           response = await withPromptLayerProviderRequestContext(
             {
               promptAttributes,
@@ -655,7 +695,13 @@ export class PromptLayer {
    * @see https://docs.promptlayer.com/features/observability/request-logs/custom-logging
    */
   async logRequest(body: LogRequest) {
-    return utilLogRequest(this.apiKey, this.baseURL, body, this.throwOnError);
+    return utilLogRequest(
+      this.apiKey,
+      this.baseURL,
+      body,
+      this.throwOnError,
+      this.requestOptions
+    );
   }
 }
 

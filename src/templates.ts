@@ -9,6 +9,7 @@ import {
   getPromptTemplate,
   PromptLayerRetryableHttpError,
   publishPromptTemplate,
+  type RequestOptions,
 } from "@/utils/utils";
 import {
   PromptTemplateCache,
@@ -46,17 +47,20 @@ export class TemplateManager {
   baseURL: string;
   throwOnError: boolean;
   private _cache: PromptTemplateCache | null;
+  private _requestOptions: RequestOptions;
 
   constructor(
     apiKey: string,
     baseURL: string,
     throwOnError: boolean = true,
-    cache: PromptTemplateCache | null = null
+    cache: PromptTemplateCache | null = null,
+    requestOptions: RequestOptions = {}
   ) {
     this.apiKey = apiKey;
     this.baseURL = baseURL;
     this.throwOnError = throwOnError;
     this._cache = cache;
+    this._requestOptions = requestOptions;
   }
 
   // Skip Python set_prompt_span_attributes parity: OTEL JS has no context.attach
@@ -84,7 +88,8 @@ export class TemplateManager {
       this.baseURL,
       promptName,
       params,
-      this.throwOnError
+      this.throwOnError,
+      this._requestOptions
     );
 
   private _getWithCache = async (
@@ -121,14 +126,19 @@ export class TemplateManager {
         this.baseURL,
         promptName,
         cacheParams as Partial<GetPromptTemplateParams>,
-        true
+        true,
+        this._requestOptions
       );
     } catch (error) {
-      if (isTransientError(error)) {
-        if (stale !== null) {
-          return renderResponse(stale, inputVariables) as unknown as GetPromptTemplateResponse;
-        }
-        if (!this.throwOnError) return null;
+      if ((error as { status?: unknown } | null)?.status === 404) {
+        // The template or label no longer exists. Drop the copy, so that a
+        // later transient failure cannot serve it again.
+        cache.delete(cacheKey);
+      } else if (isTransientError(error) && stale !== null) {
+        // Serve the expired copy without a refetch for a short time, so that
+        // while the API hangs each read does not wait for its own timeout.
+        cache.holdExpired(cacheKey);
+        return renderResponse(stale, inputVariables) as unknown as GetPromptTemplateResponse;
       }
       if (!this.throwOnError) return null;
       throw error;
@@ -153,7 +163,8 @@ export class TemplateManager {
       this.apiKey,
       this.baseURL,
       body,
-      this.throwOnError
+      this.throwOnError,
+      this._requestOptions
     );
     if (this._cache && result) {
       const promptName = (body as Record<string, unknown>)["prompt_name"] as
@@ -176,5 +187,11 @@ export class TemplateManager {
   };
 
   all = (params?: Pagination) =>
-    getAllPromptTemplates(this.apiKey, this.baseURL, params, this.throwOnError);
+    getAllPromptTemplates(
+      this.apiKey,
+      this.baseURL,
+      params,
+      this.throwOnError,
+      this._requestOptions
+    );
 }
