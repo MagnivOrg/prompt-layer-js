@@ -146,20 +146,40 @@ interface WaitForWorkflowCompletionParams {
 }
 
 const MAX_CONNECTION_RETRIES = 2;
+const DEFAULT_MAX_RETRIES = 3;
 
 /**
- * Issues a fetch, retrying up to twice on a transport-level connection reset
- * before a response is received. Retries are immediate on a fresh connection;
- * any error that arrives after a response/status is re-thrown unchanged.
+ * Client options for the SDK's calls to the PromptLayer API.
+ * Each one is optional; the defaults keep the SDK's usual behavior.
+ */
+export interface RequestOptions {
+  /** The fetch used for PromptLayer API calls. Default: the global fetch. */
+  fetch?: typeof fetch;
+  /** Deadline in milliseconds for each attempt of an API call. Default: none. */
+  timeoutMs?: number;
+  /**
+   * Retries after a 5xx or 429 response. A connection reset retries at most
+   * this many times too. Default: 3. Set 0 to turn retries off.
+   */
+  maxRetries?: number;
+}
+
+/**
+ * Issues a fetch, retrying up to `retries` times (at most twice) on a
+ * transport-level connection reset before a response is received. Retries
+ * are immediate on a fresh connection; any error that arrives after a
+ * response/status is re-thrown unchanged.
  */
 const fetchWithConnectRetry = async (
   input: RequestInfo | URL,
-  init?: RequestInit
+  init: RequestInit | undefined,
+  fetchImpl: typeof fetch,
+  retries: number
 ): Promise<Response> => {
   let lastError: unknown;
-  for (let attempt = 0; attempt <= MAX_CONNECTION_RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= Math.min(retries, MAX_CONNECTION_RETRIES); attempt++) {
     try {
-      return await fetch(input, init);
+      return await fetchImpl(input, init);
     } catch (error) {
       if (!isConnectionResetError(error)) {
         throw error;
@@ -180,15 +200,28 @@ const fetchWithConnectRetry = async (
  *
  * @param input - The URL or Request object to fetch
  * @param init - The request initialization options
+ * @param options - The client's fetch, deadline and retry count
  * @returns Promise<Response> - The fetch response
  */
 export const fetchWithRetry = async (
   input: RequestInfo | URL,
-  init?: RequestInit
+  init?: RequestInit,
+  options: RequestOptions = {}
 ): Promise<Response> => {
+  // Read the global at call time, so a fetch stubbed after import is used.
+  const fetchImpl = options.fetch ?? fetch;
+  const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+  const attemptInit = (): RequestInit | undefined => {
+    if (!options.timeoutMs) return init;
+    const deadline = AbortSignal.timeout(options.timeoutMs);
+    return {
+      ...init,
+      signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
+    };
+  };
   return pRetry(
     async () => {
-      const response = await fetchWithConnectRetry(input, init);
+      const response = await fetchWithConnectRetry(input, attemptInit(), fetchImpl, maxRetries);
 
       if ((response.status >= 500 && response.status < 600) || (response.status === 429)) {
         throw new PromptLayerRetryableHttpError(
@@ -200,7 +233,7 @@ export const fetchWithRetry = async (
       return response;
     },
     {
-      retries: 3, // Retry up to 3 times (4 total attempts)
+      retries: maxRetries, // Default 3 retries (4 total attempts)
       factor: 2, // Exponential backoff factor
       minTimeout: 2000, // First retry after 2 seconds
       maxTimeout: 15000, // Cap at 15 seconds (gives us ~2s, ~4s, ~8s progression with randomization)
@@ -278,7 +311,8 @@ const promptLayerTrackMetadata = async (
   apiKey: string,
   baseURL: string,
   body: TrackMetadata,
-  throwOnError: boolean = true
+  throwOnError: boolean = true,
+  requestOptions: RequestOptions = {}
 ): Promise<boolean> => {
   try {
     const response = await fetchWithRetry(`${baseURL}/library-track-metadata`, {
@@ -288,7 +322,7 @@ const promptLayerTrackMetadata = async (
         ...body,
         api_key: apiKey,
       }),
-    });
+    }, requestOptions);
     const data = await response.json();
     if (response.status !== 200) {
       const errorMessage =
@@ -319,7 +353,8 @@ const promptLayerTrackScore = async (
   apiKey: string,
   baseURL: string,
   body: TrackScore,
-  throwOnError: boolean = true
+  throwOnError: boolean = true,
+  requestOptions: RequestOptions = {}
 ): Promise<boolean> => {
   try {
     const response = await fetchWithRetry(`${baseURL}/library-track-score`, {
@@ -329,7 +364,7 @@ const promptLayerTrackScore = async (
         ...body,
         api_key: apiKey,
       }),
-    });
+    }, requestOptions);
     const data = await response.json();
     if (response.status !== 200) {
       const errorMessage =
@@ -360,7 +395,8 @@ const promptLayerTrackPrompt = async (
   apiKey: string,
   baseURL: string,
   body: TrackPrompt,
-  throwOnError: boolean = true
+  throwOnError: boolean = true,
+  requestOptions: RequestOptions = {}
 ): Promise<boolean> => {
   try {
     const response = await fetchWithRetry(`${baseURL}/library-track-prompt`, {
@@ -370,7 +406,7 @@ const promptLayerTrackPrompt = async (
         ...body,
         api_key: apiKey,
       }),
-    });
+    }, requestOptions);
     const data = await response.json();
     if (response.status !== 200) {
       const errorMessage =
@@ -401,7 +437,8 @@ const promptLayerTrackGroup = async (
   apiKey: string,
   baseURL: string,
   body: TrackGroup,
-  throwOnError: boolean = true
+  throwOnError: boolean = true,
+  requestOptions: RequestOptions = {}
 ): Promise<boolean> => {
   try {
     const response = await fetchWithRetry(`${baseURL}/track-group`, {
@@ -411,7 +448,7 @@ const promptLayerTrackGroup = async (
         ...body,
         api_key: apiKey,
       }),
-    });
+    }, requestOptions);
     const data = await response.json();
     if (response.status !== 200) {
       const errorMessage =
@@ -441,7 +478,8 @@ const promptLayerTrackGroup = async (
 const promptLayerCreateGroup = async (
   apiKey: string,
   baseURL: string,
-  throwOnError: boolean = true
+  throwOnError: boolean = true,
+  requestOptions: RequestOptions = {}
 ): Promise<number | boolean> => {
   try {
     const response = await fetchWithRetry(`${baseURL}/create-group`, {
@@ -450,7 +488,7 @@ const promptLayerCreateGroup = async (
       body: JSON.stringify({
         api_key: apiKey,
       }),
-    });
+    }, requestOptions);
     const data = await response.json();
     if (response.status !== 200) {
       const errorMessage =
@@ -482,7 +520,8 @@ const getPromptTemplate = async (
   baseURL: string,
   promptName: string,
   params?: Partial<GetPromptTemplateParams>,
-  throwOnError: boolean = true
+  throwOnError: boolean = true,
+  requestOptions: RequestOptions = {}
 ): Promise<GetPromptTemplateResponse | null> => {
   try {
     const url = new URL(`${baseURL}/prompt-templates/${promptName}`);
@@ -494,7 +533,7 @@ const getPromptTemplate = async (
         ...getCommonHeaders(),
       },
       body: JSON.stringify(params),
-    });
+    }, requestOptions);
     const data = await response.json();
     if (response.status !== 200) {
       const errorMessage =
@@ -529,7 +568,8 @@ const publishPromptTemplate = async (
   apiKey: string,
   baseURL: string,
   body: PublishPromptTemplate,
-  throwOnError: boolean = true
+  throwOnError: boolean = true,
+  requestOptions: RequestOptions = {}
 ): Promise<PublishPromptTemplateResponse> => {
   const response = await fetchWithRetry(`${baseURL}/rest/prompt-templates`, {
     method: "POST",
@@ -539,7 +579,7 @@ const publishPromptTemplate = async (
       prompt_version: { ...body },
       release_labels: body.release_labels ? body.release_labels : undefined,
     }),
-  });
+  }, requestOptions);
   const data = await response.json();
   if (response.status !== 200 && response.status !== 201) {
     const errorMessage =
@@ -560,7 +600,8 @@ const getAllPromptTemplates = async (
   apiKey: string,
   baseURL: string,
   params?: Partial<Pagination>,
-  throwOnError: boolean = true
+  throwOnError: boolean = true,
+  requestOptions: RequestOptions = {}
 ): Promise<Array<ListPromptTemplatesResponse>> => {
   const url = new URL(`${baseURL}/prompt-templates`);
   Object.entries(params || {}).forEach(([key, value]) =>
@@ -568,7 +609,7 @@ const getAllPromptTemplates = async (
   );
   const response = await fetchWithRetry(url, {
     headers: { "Content-Type": "application/json", "X-API-KEY": apiKey, ...getCommonHeaders() },
-  });
+  }, requestOptions);
   const data = await response.json();
   if (response.status !== 200) {
     const errorMessage =
@@ -770,14 +811,15 @@ const warnOnBadResponse = (request_response: any, main_message: string) => {
 const trackRequest = async (
   baseURL: string,
   body: TrackRequest,
-  throwOnError: boolean = true
+  throwOnError: boolean = true,
+  requestOptions: RequestOptions = {}
 ) => {
   try {
     const response = await fetchWithRetry(`${baseURL}/track-request`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...getCommonHeaders() },
       body: JSON.stringify(body),
-    });
+    }, requestOptions);
     const data = await response.json();
     if (response.status !== 200) {
       const errorMessage =
@@ -824,12 +866,14 @@ const openaiDecisionsCreate = async (client: any, kwargs: any) =>
 
 const openaiRequest = async (
   promptBlueprint: GetPromptTemplateResponse,
-  kwargs: any
+  kwargs: any,
+  providerOptions: Record<string, unknown> = {}
 ) => {
   const OpenAI = requireOpenAI("openai").default;
   const client = new OpenAI({
     baseURL: kwargs.baseURL,
     apiKey: kwargs.apiKey,
+    ...providerOptions,
   });
 
   delete kwargs?.apiKey;
@@ -1090,13 +1134,15 @@ const openrouterRequest = async (
 
 const azureOpenAIRequest = async (
   promptBlueprint: GetPromptTemplateResponse,
-  kwargs: any
+  kwargs: any,
+  providerOptions: Record<string, unknown> = {}
 ) => {
   const { AzureOpenAI } = requireOpenAI("openai");
   const client = new AzureOpenAI({
     endpoint: process.env.AZURE_OPENAI_ENDPOINT || kwargs.baseURL,
     apiVersion: process.env.OPENAI_API_VERSION || kwargs.apiVersion,
     apiKey: process.env.AZURE_OPENAI_API_KEY || kwargs.apiKey,
+    ...providerOptions,
   });
   delete kwargs?.baseURL;
   delete kwargs?.apiVersion;
@@ -1135,12 +1181,14 @@ const MAP_TYPE_TO_ANTHROPIC_FUNCTION = {
 
 const anthropicRequest = async (
   promptBlueprint: GetPromptTemplateResponse,
-  kwargs: any
+  kwargs: any,
+  providerOptions: Record<string, unknown> = {}
 ) => {
   const Anthropic = requireProviderSDK("@anthropic-ai/sdk").default;
   const client = new Anthropic({
     baseURL: kwargs.baseURL,
     apiKey: kwargs.apiKey,
+    ...providerOptions,
   });
   const requestToMake =
     MAP_TYPE_TO_ANTHROPIC_FUNCTION[promptBlueprint.prompt_template.type];
@@ -1151,14 +1199,15 @@ const utilLogRequest = async (
   apiKey: string,
   baseURL: string,
   body: LogRequest,
-  throwOnError: boolean = true
+  throwOnError: boolean = true,
+  requestOptions: RequestOptions = {}
 ): Promise<RequestLog | null> => {
   try {
     const response = await fetchWithRetry(`${baseURL}/log-request`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-API-KEY": apiKey, ...getCommonHeaders() },
       body: JSON.stringify(body),
-    });
+    }, requestOptions);
     const data = await response.json();
     if (response.status !== 201) {
       const errorMessage =

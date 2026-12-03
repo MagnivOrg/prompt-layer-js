@@ -119,6 +119,10 @@ main();
 - `baseURL: string | undefined`: Overrides the PromptLayer API base URL. If omitted, the SDK uses `PROMPTLAYER_BASE_URL` or the default API URL.
 - `throwOnError: boolean = true`: Controls whether SDK methods throw errors or return `null` or fallback values for many API errors.
 - `cacheTtlSeconds: number = 0`: Enables in-memory prompt-template caching when greater than `0`.
+- `fetch: typeof fetch | undefined`: The fetch for PromptLayer API calls from `templates`, `track`, `group`, `logRequest` and `run()`. Defaults to the global `fetch`.
+- `timeoutMs: number | undefined`: Deadline in milliseconds for each attempt of those calls. No deadline by default.
+- `maxRetries: number = 3`: Retries of those calls after a 5xx or 429 response. Set `0` to turn retries off.
+- `providerOptions: object = {}`: Options merged into the OpenAI, Azure OpenAI and Anthropic clients that `run()` builds, such as `timeout`, `maxRetries` or `fetch`.
 
 ### Provider Auto-Instrumentation
 

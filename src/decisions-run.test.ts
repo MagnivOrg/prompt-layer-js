@@ -63,7 +63,7 @@ describe("run() with an OpenRouter decision prompt", () => {
       "openrouter:decisions",
       blueprint.prompt_template
     );
-    expect(openrouterRequest).toHaveBeenCalledWith(blueprint, kwargs);
+    expect(openrouterRequest).toHaveBeenCalledWith(blueprint, kwargs, {});
     expect(trackRequest).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
@@ -71,7 +71,8 @@ describe("run() with an OpenRouter decision prompt", () => {
         provider_type: "openrouter",
         request_response: response,
       }),
-      true
+      true,
+      {}
     );
   });
 });
